@@ -60,6 +60,15 @@ class FrotaMotorista extends Model
         return $this->hasMany(FrotaJornada::class);
     }
 
+    /**
+     * Sessão aberta mais recente. É a fonte confiável para calcular as horas
+     * da jornada atual; "ultimo_login_em" pode ser de um dia anterior.
+     */
+    public function jornadaAberta()
+    {
+        return $this->hasOne(FrotaJornada::class)->where('aberta', true)->latestOfMany('login_time');
+    }
+
     public function scopeAtivos(Builder $query): Builder
     {
         return $query->where('ativo', true);
@@ -76,15 +85,22 @@ class FrotaMotorista extends Model
     }
 
     /**
-     * Horas da sessão aberta (null quando não há login conhecido).
+     * Horas da sessão aberta (null quando não há sessão confirmada).
+     *
+     * Usa a jornada aberta atual, e não "ultimo_login_em", para não calcular
+     * 12h em cima do login de um dia anterior.
      */
     public function horasSessao(): ?float
     {
-        if (! $this->ultimo_login_em) {
+        $jornada = $this->relationLoaded('jornadaAberta')
+            ? $this->jornadaAberta
+            : $this->jornadaAberta()->first();
+
+        if (! $jornada?->login_time) {
             return null;
         }
 
-        $minutos = $this->ultimo_login_em->diffInMinutes(now(), false);
+        $minutos = $jornada->login_time->diffInMinutes(now(), false);
 
         return $minutos > 0 ? round($minutos / 60, 1) : 0.0;
     }

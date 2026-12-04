@@ -56,6 +56,11 @@ class FrotaJornada extends Model
             return null;
         }
 
+        // Sessão encerrada sem logout registrado: não inventa duração.
+        if (! $this->aberta && $this->logout_time === null) {
+            return null;
+        }
+
         $fim = $this->logout_time ?? now();
 
         return max(0, (int) $this->login_time->diffInMinutes($fim, false));

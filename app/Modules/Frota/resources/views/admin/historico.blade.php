@@ -83,8 +83,10 @@
                 <tbody class="divide-y divide-gray-100">
                     @forelse($jornadas as $jornada)
                         @php
-                            $minutos = $jornada->duracao_minutos ?? 0;
-                            $duracao = intdiv($minutos, 60).'h '.($minutos % 60).'min';
+                            $minutos = $jornada->duracao_minutos;
+                            $duracao = $minutos === null
+                                ? '—'
+                                : intdiv($minutos, 60).'h '.($minutos % 60).'min';
                         @endphp
                         <tr class="hover:bg-gray-50">
                             <td class="px-4 py-3 font-semibold text-gray-800">{{ $jornada->driver_name ?? '—' }}</td>

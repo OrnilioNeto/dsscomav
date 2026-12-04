@@ -9,6 +9,8 @@ use App\Modules\Frota\Models\FrotaLiberacao;
 use App\Modules\Frota\Models\FrotaMotorista;
 use App\Modules\Frota\Models\FrotaVeiculo;
 use App\Modules\Frota\Services\AutotracClient;
+use App\Modules\Frota\Services\FrotaSyncFreshness;
+use App\Modules\Frota\Services\FrotaSyncState;
 use App\Modules\Frota\Services\JornadaSyncService;
 use App\Support\TenantManager;
 use Illuminate\Http\Request;
@@ -18,7 +20,11 @@ class FrotaController extends Controller
 {
     public function index(Request $request)
     {
-        $query = FrotaMotorista::query()->with(['user', 'veiculoAtual']);
+        // Garante que a tela abra com o status real, sem o gestor precisar
+        // clicar em "Sincronizar agora" toda vez.
+        app(FrotaSyncFreshness::class)->refreshStatusIfStale();
+
+        $query = FrotaMotorista::query()->with(['user', 'veiculoAtual', 'jornadaAberta']);
 
         if ($request->filled('busca')) {
             $busca = trim((string) $request->input('busca'));
@@ -62,6 +68,7 @@ class FrotaController extends Controller
         $configurada = $config->estaConfigurada();
         $gateEnabled = (bool) config('autotrac.gate_enabled', false);
         $ultimoSync = Cache::get($this->chaveUltimoSync());
+        $statusAtualizadoEm = FrotaSyncState::lastStatusSync();
 
         return view('frota::admin.index', compact(
             'motoristas',
@@ -70,7 +77,8 @@ class FrotaController extends Controller
             'config',
             'configurada',
             'gateEnabled',
-            'ultimoSync'
+            'ultimoSync',
+            'statusAtualizadoEm'
         ));
     }
 

@@ -83,6 +83,10 @@ class DriverPresenceService
             );
         }
 
+        // Fallback para quando o cron do servidor não está rodando: o
+        // primeiro acesso de um motorista atualiza o status de toda a frota.
+        app(FrotaSyncFreshness::class)->refreshStatusIfStale();
+
         $motorista = $this->motoristaDoUsuario($user);
 
         if (! $motorista) {
@@ -95,6 +99,23 @@ class DriverPresenceService
 
         $presenca = $this->presenca($motorista, $config, $forcar);
         $horas = $motorista->horasSessao();
+        $limite = max(1, (int) $config->jornada_maxima_horas);
+
+        // Se o estado local é antigo/ambíguo, confirma ao vivo antes de
+        // bloquear. O objetivo é não negar acesso por um "online" com login
+        // de ontem nem manter offline um motorista que acabou de logar.
+        if (! $forcar && $presenca['fonte'] !== 'api') {
+            $precisaConfirmar = ! $presenca['online']
+                || $horas === null
+                || $horas >= $limite;
+
+            if ($precisaConfirmar) {
+                $presenca = $this->presenca($motorista, $config, true);
+                $motorista->refresh();
+                $motorista->load('jornadaAberta');
+                $horas = $motorista->horasSessao();
+            }
+        }
 
         if ($presenca['indisponivel']) {
             $failMode = (string) ($config->fail_mode ?: 'grace');
@@ -138,8 +159,6 @@ class DriverPresenceService
         }
 
         if ($presenca['online']) {
-            $limite = max(1, (int) $config->jornada_maxima_horas);
-
             if ($horas !== null && $horas >= $limite) {
                 return $this->resultado(
                     false,
@@ -231,21 +250,21 @@ class DriverPresenceService
     }
 
     /**
-     * @return array{online: bool, indisponivel: bool}
+     * @return array{online: bool, indisponivel: bool, fonte: string}
      */
     private function presenca(FrotaMotorista $motorista, FrotaConfiguracao $config, bool $forcar): array
     {
         $ttl = max(10, (int) $config->ttl_segundos);
 
         if (! $forcar && $motorista->verificado_em && $motorista->verificado_em->gte(now()->subSeconds($ttl))) {
-            return ['online' => $motorista->estaOnline(), 'indisponivel' => false];
+            return ['online' => $motorista->estaOnline(), 'indisponivel' => false, 'fonte' => 'ttl'];
         }
 
         $chave = sprintf('frota:presence:%s:%s', app(TenantManager::class)->id() ?? 'single', $motorista->id);
 
         // Evita rajada de chamadas em requests paralelos; usa o último status.
-        if (! $forcar && ! Cache::add($chave, 1, 20)) {
-            return ['online' => $motorista->estaOnline(), 'indisponivel' => false];
+        if (! Cache::add($chave, 1, 20)) {
+            return ['online' => $motorista->estaOnline(), 'indisponivel' => false, 'fonte' => 'cache'];
         }
 
         $resultado = $this->sync->verificarMotorista($motorista);
@@ -254,6 +273,7 @@ class DriverPresenceService
         return [
             'online' => $resultado['online'],
             'indisponivel' => $resultado['indisponivel'],
+            'fonte' => 'api',
         ];
     }
 

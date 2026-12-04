@@ -79,6 +79,7 @@ AUTOTRAC_GRACE_MINUTES=30
 AUTOTRAC_MAX_SESSION_HOURS=12
 AUTOTRAC_PRESENCE_TTL=60
 AUTOTRAC_FAIL_MODE=grace
+AUTOTRAC_AUTO_SYNC_ON_REQUEST=true
 ```
 
 A senha e a chave são gravadas criptografadas (`encrypted`) e exibidas mascaradas.
@@ -102,6 +103,22 @@ php artisan frota:diagnostico --veiculo=56789
 
 O cron de produção precisa chamar `php artisan schedule:run` a cada minuto (o mesmo
 do ranking/lembretes).
+
+### Atualização automática sem cron
+
+Quando o cron do servidor não está rodando, o módulo tem um fallback: o primeiro
+acesso de um motorista (login, dashboard ou treinamento) ou a abertura de
+`/admin/frota` dispara uma sincronização de status, limitada a uma execução a cada
+5 minutos. O lock evita chamadas simultâneas. A tela de frota também recarrega
+sozinha a cada 60 segundos.
+
+Esse fallback é controlado por `AUTOTRAC_AUTO_SYNC_ON_REQUEST` (padrão `true`).
+Ele não substitui o cron para atualizações com o sistema totalmente ocioso, mas
+remove a necessidade de clicar em "Sincronizar agora" quando alguém está usando o
+sistema.
+
+O painel mostra "Status atualizado há X min" e alerta quando o dado está com mais
+de 10 minutos.
 
 ## Telas
 

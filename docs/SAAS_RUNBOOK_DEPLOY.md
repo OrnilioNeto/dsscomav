@@ -81,6 +81,11 @@ zip -r uploads_backup.zip public/uploads storage/app/public
 ## 6. Cron (após deploy)
 
 ```cron
+# Executa todos os agendamentos do Kernel (ranking, folgas, lembretes, frota, auditoria)
+* * * * *  cd /home/USUARIO/plataforma && /usr/local/bin/php artisan schedule:run >> storage/logs/schedule.log 2>&1
+
+# Os crons abaixo são opcionais se o schedule:run acima já estiver ativo;
+# mantidos aqui para quem prefere chamar os comandos de ranking diretamente.
 0 6 * * *  cd /home/USUARIO/plataforma && php artisan ranking:recalculate --force >> storage/logs/ranking.log 2>&1
 0 7 * * *  cd /home/USUARIO/plataforma && php artisan ranking:consolidate --force >> storage/logs/ranking.log 2>&1
 ```

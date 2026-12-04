@@ -149,6 +149,10 @@ class JornadaSyncService
      * Consulta o status de jornada (janela de 24h da Autotrac) e reconcilia
      * as sessões locais. Também confirma o login real pelo driverlogs.
      *
+     * Regra de ouro: só marca "online" quando houver uma sessão aberta
+     * confirmada no driverlogs. Presença no driverstatus não é suficiente,
+     * porque a janela da API é de 24h e pode conter sessões já encerradas.
+     *
      * @return array{ok: bool, processados: int, error: ?string}
      */
     public function sincronizarStatus(): array
@@ -169,7 +173,7 @@ class JornadaSyncService
         $registros = collect($pagina['itens'])->filter(fn ($item) => is_array($item) && ! empty($item['DriverCode']));
         $codigosVistos = [];
         $logsPorVeiculo = [];
-        $processados = 0;
+        $estados = [];
 
         foreach ($registros as $item) {
             $driverCode = (int) $item['DriverCode'];
@@ -193,48 +197,144 @@ class JornadaSyncService
                 ? $this->confirmarLogin($veiculo, $motorista, $logsPorVeiculo)
                 : null;
 
-            // Sem confirmação (falha pontual no driverlogs), mantém otimista:
-            // a presença no driverstatus já indica jornada na janela de 24h.
-            $online = $confirmacao !== null && $confirmacao['estado'] === 'ok'
-                ? $confirmacao['online']
-                : true;
+            $estado = [
+                'motorista' => $motorista,
+                'veiculo' => $veiculo,
+                'confirmacao' => $confirmacao,
+                'flags' => $flags,
+            ];
 
-            $loginTime = $confirmacao['login_time'] ?? null;
-            $logoutTime = $confirmacao['logout_time'] ?? null;
+            $chave = $motorista->id;
+            $atual = $estados[$chave] ?? null;
 
-            $this->aplicarJornada($motorista, $veiculo, $loginTime, $logoutTime, $online, $flags);
+            // Se o mesmo motorista aparecer em mais de um veículo, a sessão
+            // aberta confirmada vence; depois uma sessão fechada; por último
+            // erros/sem confirmação.
+            if ($atual === null || $this->scoreConfirmacao($confirmacao) > $this->scoreConfirmacao($atual['confirmacao'])) {
+                $estados[$chave] = $estado;
+            }
+        }
+
+        $processados = 0;
+
+        foreach ($estados as $estado) {
+            /** @var FrotaMotorista $motorista */
+            $motorista = $estado['motorista'];
+            $confirmacao = $estado['confirmacao'];
+            $veiculo = $estado['veiculo'];
+            $flags = $estado['flags'];
+
+            if ($confirmacao === null) {
+                // Sem veículo não há como confirmar uma sessão. Evita manter
+                // o motorista online com um login antigo e gerar 12h falsas.
+                $this->marcarSemConfirmacao($motorista, 'Sem veículo no driverstatus.');
+            } elseif ($confirmacao['estado'] === 'erro') {
+                $this->marcarSemConfirmacao($motorista, 'Falha ao confirmar a sessão no driverlogs.');
+            } else {
+                $online = $confirmacao['estado'] === 'ok' && (bool) $confirmacao['online'];
+                $loginTime = $confirmacao['login_time'] ?? null;
+                $logoutTime = $confirmacao['logout_time'] ?? null;
+
+                $this->aplicarJornada($motorista, $veiculo, $loginTime, $logoutTime, $online, $flags);
+            }
 
             $processados++;
         }
 
-        // Quem estava online e não apareceu mais no status volta para offline.
-        FrotaMotorista::query()
-            ->where('status', FrotaMotorista::STATUS_ONLINE)
+        // Quem estava online e não apareceu mais no status volta para offline,
+        // fechando também as jornadas que ficaram abertas. Inclui quem já está
+        // offline mas ainda tem jornada aberta por inconsistência antiga.
+        $naoVistos = FrotaMotorista::query()
+            ->where(function ($query) {
+                $query->where('status', FrotaMotorista::STATUS_ONLINE)
+                    ->orWhereHas('jornadas', fn ($jornadas) => $jornadas->where('aberta', true));
+            })
             ->when($codigosVistos !== [], fn ($q) => $q->whereNotIn('code', array_unique($codigosVistos)))
-            ->update([
-                'status' => FrotaMotorista::STATUS_OFFLINE,
-                'verificado_em' => now(),
-            ]);
+            ->get();
+
+        foreach ($naoVistos as $motorista) {
+            $this->aplicarJornada(
+                $motorista,
+                null,
+                null,
+                null,
+                false,
+                ['excess_journey' => false, 'excess_extended_journey' => false]
+            );
+        }
+
+        FrotaSyncState::markStatusSynced($processados);
 
         return ['ok' => true, 'processados' => $processados, 'error' => null];
     }
 
     /**
+     * Quanto maior, mais confiável é o estado para decidir a sessão atual.
+     */
+    private function scoreConfirmacao(?array $confirmacao): int
+    {
+        if ($confirmacao === null) {
+            return 0;
+        }
+
+        if ($confirmacao['estado'] === 'erro') {
+            return 1;
+        }
+
+        if ($confirmacao['estado'] === 'ok' && $confirmacao['online']) {
+            return 4;
+        }
+
+        if ($confirmacao['estado'] === 'ok') {
+            return 3;
+        }
+
+        return 2;
+    }
+
+    /**
+     * Mantém o motorista como "não verificado" sem inventar sessão/offline.
+     * O acesso dele será confirmado ao vivo pelo gate.
+     */
+    private function marcarSemConfirmacao(FrotaMotorista $motorista, string $erro): void
+    {
+        $motorista->forceFill([
+            'status' => FrotaMotorista::STATUS_DESCONHECIDO,
+            'verificado_em' => now(),
+            'veiculo_atual_id' => null,
+            'ultimo_erro' => $erro,
+        ])->save();
+    }
+
+    /**
      * Confirma no driverlogs se a última sessão do veículo está aberta.
      *
-     * @param  array<int, array{estado: string, online: bool, login_time: ?Carbon, logout_time: ?Carbon}>  $cache
+     * O cache guarda a resposta bruta por veículo (não o resultado já
+     * avaliado), porque o mesmo veículo pode ter sido usado por motoristas
+     * diferentes na janela de 24h.
+     *
+     * @param  array<int, array{ok: bool, registros: array<int, mixed>, error: ?string}>  $cache
      * @return array{estado: string, online: bool, login_time: ?Carbon, logout_time: ?Carbon}
      */
     private function confirmarLogin(FrotaVeiculo $veiculo, FrotaMotorista $motorista, array &$cache): array
     {
-        if (array_key_exists((int) $veiculo->code, $cache)) {
-            return $cache[(int) $veiculo->code];
+        $codigo = (int) $veiculo->code;
+
+        if (! array_key_exists($codigo, $cache)) {
+            $resposta = $this->client->driverLogs($codigo, ['_last' => 'true']);
+            $dados = $resposta['body']['Data'] ?? [];
+
+            $cache[$codigo] = [
+                'ok' => (bool) $resposta['ok'],
+                'registros' => is_array($dados) ? array_values(array_filter($dados, 'is_array')) : [],
+                'error' => $resposta['error'],
+            ];
         }
 
-        $resposta = $this->client->driverLogs((int) $veiculo->code, ['_last' => 'true']);
+        $resposta = $cache[$codigo];
 
         if (! $resposta['ok']) {
-            return $cache[(int) $veiculo->code] = [
+            return [
                 'estado' => 'erro',
                 'online' => false,
                 'login_time' => null,
@@ -242,10 +342,10 @@ class JornadaSyncService
             ];
         }
 
-        $registros = $resposta['body']['Data'] ?? [];
+        $registros = $resposta['registros'];
 
-        if (! is_array($registros) || $registros === []) {
-            return $cache[(int) $veiculo->code] = [
+        if ($registros === []) {
+            return [
                 'estado' => 'sem_registro',
                 'online' => false,
                 'login_time' => null,
@@ -253,12 +353,18 @@ class JornadaSyncService
             ];
         }
 
+        // Mesmo com _last=true, garante que estamos usando o login mais
+        // recente caso a API devolva mais de um registro.
+        usort($registros, static function (array $a, array $b): int {
+            return strtotime((string) ($b['LoginTime'] ?? '')) <=> strtotime((string) ($a['LoginTime'] ?? ''));
+        });
+
         $registro = $registros[0];
         $cpfRegistro = $this->somenteDigitos($registro['DriverCPF'] ?? null);
         $cpfMotorista = $motorista->cpf_digitos;
 
         if ($cpfMotorista !== '' && $cpfRegistro !== '' && $cpfRegistro !== $cpfMotorista) {
-            return $cache[(int) $veiculo->code] = [
+            return [
                 'estado' => 'outro_motorista',
                 'online' => false,
                 'login_time' => null,
@@ -269,7 +375,7 @@ class JornadaSyncService
         $login = $this->parseData($registro['LoginTime'] ?? null);
         $logout = $this->parseData($registro['LogoutTime'] ?? null);
 
-        return $cache[(int) $veiculo->code] = [
+        return [
             'estado' => 'ok',
             'online' => $logout === null,
             'login_time' => $login,
@@ -494,7 +600,22 @@ class JornadaSyncService
         bool $online,
         array $flags
     ): void {
-        if ($loginTime && $veiculo) {
+        if ($online && $loginTime && $veiculo) {
+            // Fecha sessões anteriores do mesmo motorista. A sessão que
+            // começa agora é a única que deve permanecer aberta.
+            FrotaJornada::query()
+                ->where('frota_motorista_id', $motorista->id)
+                ->where('aberta', true)
+                ->where(function ($query) use ($veiculo, $loginTime) {
+                    $query->where('frota_veiculo_id', '!=', $veiculo->id)
+                        ->orWhere('login_time', '!=', $loginTime);
+                })
+                ->update([
+                    'aberta' => false,
+                    'logout_time' => $loginTime,
+                    'synced_at' => now(),
+                ]);
+
             FrotaJornada::updateOrCreate(
                 [
                     'frota_veiculo_id' => $veiculo->id,
@@ -504,20 +625,34 @@ class JornadaSyncService
                 [
                     'frota_motorista_id' => $motorista->id,
                     'driver_name' => $motorista->name,
-                    'logout_time' => $logoutTime,
-                    'aberta' => $online,
+                    'logout_time' => null,
+                    'aberta' => true,
                     'excess_journey' => $flags['excess_journey'],
                     'excess_extended_journey' => $flags['excess_extended_journey'],
                     'synced_at' => now(),
                 ]
             );
+        } else {
+            $online = false;
+
+            // Encerra as sessões abertas. Quando a API não devolve o logout,
+            // deixamos logout_time nulo em vez de inventar "agora" e criar
+            // durações irreais no histórico.
+            FrotaJornada::query()
+                ->where('frota_motorista_id', $motorista->id)
+                ->where('aberta', true)
+                ->update([
+                    'aberta' => false,
+                    'logout_time' => $logoutTime,
+                    'synced_at' => now(),
+                ]);
         }
 
         $motorista->fill([
             'status' => $online ? FrotaMotorista::STATUS_ONLINE : FrotaMotorista::STATUS_OFFLINE,
             'verificado_em' => now(),
             'ultimo_login_em' => $online ? ($loginTime ?? $motorista->ultimo_login_em) : $motorista->ultimo_login_em,
-            'ultimo_logout_em' => $logoutTime ?? ($online ? $motorista->ultimo_logout_em : now()),
+            'ultimo_logout_em' => $online ? $motorista->ultimo_logout_em : ($logoutTime ?? $motorista->ultimo_logout_em),
             'ultimo_online_em' => $online ? now() : $motorista->ultimo_online_em,
             'veiculo_atual_id' => $online ? $veiculo?->id : null,
             'ultimo_erro' => null,

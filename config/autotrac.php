@@ -72,4 +72,16 @@ return [
     'timeout' => (int) env('AUTOTRAC_TIMEOUT', 15),
 
     'connect_timeout' => (int) env('AUTOTRAC_CONNECT_TIMEOUT', 5),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Sincronização automática sob demanda
+    |--------------------------------------------------------------------------
+    |
+    | Quando o cron do servidor não está rodando (ou está atrasado), o
+    | primeiro acesso de um motorista/gestor dispara uma sincronização de
+    | status, limitada a uma execução a cada 5 minutos.
+    |
+    */
+    'auto_sync_on_request' => filter_var(env('AUTOTRAC_AUTO_SYNC_ON_REQUEST', true), FILTER_VALIDATE_BOOLEAN),
 ];
