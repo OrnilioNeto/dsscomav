@@ -6,6 +6,31 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 A versão exibida no rodapé do sistema vem de `config/version.php` — mantenha os
 dois arquivos em sincronia a cada release (ver `docs/operacao/VERSIONAMENTO.md`).
 
+## [2.0.84] - 2026-12-04
+
+### Corrigido
+- **Motoristas apareciam como "jornada excedida" com dados antigos** até o
+  gestor clicar em "Sincronizar agora". A tela `/admin/frota` agora atualiza o
+  status automaticamente ao abrir (limitado a uma execução a cada 5 minutos) e
+  recarrega sozinha a cada 60 segundos.
+- O status de frota também é atualizado automaticamente no primeiro acesso de
+  um motorista (login, dashboard ou treinamento) quando o cron do servidor não
+  está rodando. Controlado por `AUTOTRAC_AUTO_SYNC_ON_REQUEST` (padrão `true`).
+- O sync só marca o motorista como **online** quando há sessão aberta confirmada
+  no `driverlogs`; falha da API, outro motorista no veículo ou ausência de
+  veículo não geram mais "online" com login antigo nem bloqueio falso de 12h.
+- As horas da jornada passam a ser calculadas pela **jornada aberta atual**
+  (`frota_jornadas.login_time`), não pelo `ultimo_login_em`, que podia ser de
+  um dia anterior.
+- Jornadas anteriores são fechadas quando o motorista fica offline ou inicia
+  uma nova sessão; quando a API não devolve o logout, o histórico não inventa
+  duração com `now()`.
+- O gate confirma ao vivo antes de bloquear um estado local ambíguo (online com
+  login antigo, sem jornada aberta ou offline recém-atualizado).
+- Documentação de deploy agora inclui o cron `schedule:run`; novo parâmetro
+  `AUTOTRAC_AUTO_SYNC_ON_REQUEST` documentado em `docs/modulos/FROTA.md`.
+- Testes em `tests/Feature/Modules/Frota/FrotaSyncTest.php`.
+
 ## [2.0.83] - 2026-11-19
 
 ### Adicionado

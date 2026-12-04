@@ -6,6 +6,7 @@ use App\Modules\Frota\Console\Commands\DiagnoseFrota;
 use App\Modules\Frota\Console\Commands\SyncFrota;
 use App\Modules\Frota\Services\AutotracClient;
 use App\Modules\Frota\Services\DriverPresenceService;
+use App\Modules\Frota\Services\FrotaSyncFreshness;
 use App\Modules\Frota\Services\JornadaSyncService;
 use App\Support\Modules\ModuleServiceProvider;
 
@@ -25,6 +26,7 @@ class FrotaServiceProvider extends ModuleServiceProvider
         $this->app->bind(AutotracClient::class, fn () => new AutotracClient);
         $this->app->bind(JornadaSyncService::class, fn () => new JornadaSyncService);
         $this->app->bind(DriverPresenceService::class, fn () => new DriverPresenceService);
+        $this->app->bind(FrotaSyncFreshness::class, fn () => new FrotaSyncFreshness);
     }
 
     public function boot(): void

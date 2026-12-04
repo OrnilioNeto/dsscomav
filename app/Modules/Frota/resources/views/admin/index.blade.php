@@ -65,9 +65,25 @@
         </div>
     @endif
 
+    @if($statusAtualizadoEm)
+        @php
+            $minutosStatus = $statusAtualizadoEm->diffInMinutes(now(), false);
+            $statusVelho = $minutosStatus >= 10;
+        @endphp
+        <div class="mb-4 text-xs {{ $statusVelho ? 'text-amber-700' : 'text-gray-500' }}">
+            <i class="fas fa-clock mr-1"></i>
+            Status atualizado {{ $minutosStatus <= 0 ? 'agora' : 'há '.$minutosStatus.' min' }}
+            ({{ $statusAtualizadoEm->format('d/m/Y H:i') }}).
+            @if($statusVelho)
+                <strong>Os dados podem estar desatualizados.</strong>
+                A tela tenta atualizar automaticamente ao abrir.
+            @endif
+        </div>
+    @endif
+
     @if($ultimoSync)
         <div class="mb-4 text-xs text-gray-500">
-            Última sincronização: {{ \Carbon\Carbon::parse($ultimoSync['em'])->format('d/m/Y H:i') }}
+            Última sincronização completa: {{ \Carbon\Carbon::parse($ultimoSync['em'])->format('d/m/Y H:i') }}
             — {{ $ultimoSync['resultado']['motoristas'] ?? 0 }} motorista(s),
             {{ $ultimoSync['resultado']['veiculos'] ?? 0 }} veículo(s),
             {{ $ultimoSync['resultado']['status'] ?? 0 }} status.
@@ -153,7 +169,10 @@
                             } elseif (! $motorista->user_id) {
                                 $acessoLabel = 'Sem vínculo';
                                 $acessoClasses = 'bg-gray-100 text-gray-600';
-                            } elseif ($motorista->status === 'online' && ($horas === null || $horas < $limite)) {
+                            } elseif ($motorista->status === 'online' && $horas === null) {
+                                $acessoLabel = 'Jornada não confirmada';
+                                $acessoClasses = 'bg-amber-100 text-amber-700';
+                            } elseif ($motorista->status === 'online' && $horas < $limite) {
                                 $acessoLabel = 'Liberado';
                                 $acessoClasses = 'bg-green-100 text-green-700';
                             } elseif ($motorista->status === 'online') {
@@ -190,8 +209,8 @@
                                 {{ $motorista->veiculoAtual?->identificacao ?? '—' }}
                             </td>
                             <td class="px-4 py-3 text-gray-600">
-                                @if($motorista->status === 'online' && $motorista->ultimo_login_em)
-                                    desde {{ $motorista->ultimo_login_em->format('d/m H:i') }}
+                                @if($motorista->status === 'online' && $motorista->jornadaAberta?->login_time)
+                                    desde {{ $motorista->jornadaAberta->login_time->format('d/m H:i') }}
                                     <span class="block text-xs text-gray-400">{{ number_format((float) ($horas ?? 0), 1, ',', '.') }}h</span>
                                 @else
                                     —
@@ -290,6 +309,27 @@
 
 @section('extra_js')
 <script>
+    // Mantém o painel atualizado sem o gestor precisar recarregar a página.
+    // A própria abertura da tela também dispara a sincronização se o status
+    // estiver com mais de 5 minutos.
+    window.setInterval(function () {
+        if (document.hidden) {
+            return;
+        }
+
+        var ativo = document.activeElement;
+        if (ativo && ['INPUT', 'SELECT', 'TEXTAREA'].indexOf(ativo.tagName) !== -1) {
+            return;
+        }
+
+        var modal = document.getElementById('modal-liberar');
+        if (modal && !modal.classList.contains('hidden')) {
+            return;
+        }
+
+        window.location.reload();
+    }, 60000);
+
     (function () {
         const modal = document.getElementById('modal-liberar');
 
